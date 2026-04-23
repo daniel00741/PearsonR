@@ -1,0 +1,266 @@
+//@version=6
+indicator("Regresion Lineal - Pearson R MTF Indicator", overlay=true)
+
+//--------------------------------------------------
+// Inputs
+//--------------------------------------------------
+srcInput     = input.source(close, "Source")
+lengthInput  = input.int(100, "Length", minval=2)
+
+tf1 = input.timeframe("15", "TF1")
+tf2 = input.timeframe("30", "TF2")
+tf3 = input.timeframe("45", "TF3")
+tf4 = input.timeframe("60", "TF4")
+
+// SuperTrend
+mtfTf = input.timeframe("105", "SuperTrend MTF TF")
+atrPeriod_st = input.int(10, "ST ATR Length")
+factor_st    = input.float(3.0, "ST Factor")
+
+atrPeriod_entry = input.int(10, "Supertrend Entrada: Entry ST ATR Length", minval=1)
+factor_entry    = input.float(1.5, "Supertrend Entrada: Entry ST Factor", minval=0.01, step=0.01)
+
+tpPoints = input.float(80.0, "TP (puntos)", minval=0.1, step=0.1)
+slPoints = input.float(80.0, "SL (puntos)", minval=0.1, step=0.1)
+
+sessionNY = input.session("0940-1200", "Horario de entrada NY")
+maxTradesPerDay = input.int(3, "Máximo trades por día", minval=1)
+
+winnerParamScore = input.float(0.5, "Valor mini Score Ganador", minval=0.1, step=0.1)
+
+//--------------------------------------------------
+// Helpers
+//--------------------------------------------------
+f_slope(_source, _length) =>
+    float sumX = 0.0
+    float sumY = 0.0
+    float sumXSqr = 0.0
+    float sumXY = 0.0
+
+    for i = 0 to _length - 1
+        val = _source[i]
+        per = i + 1.0
+        sumX += per
+        sumY += val
+        sumXSqr += per * per
+        sumXY += val * per
+
+    slope = (_length * sumXY - sumX * sumY) / (_length * sumXSqr - sumX * sumX)
+    average = sumY / _length
+    intercept = average - slope * sumX / _length + slope
+    [slope, average, intercept]
+
+f_metrics(_source, _length) =>
+    float pearsonR = na
+    float dir = na
+
+    if bar_index >= _length - 1 and _length > 1
+        [slope, average, intercept] = f_slope(_source, _length)
+
+        dir := slope > 0 ? 1 : slope < 0 ? -1 : 0
+
+        float dsxx = 0.0
+        float dsyy = 0.0
+        float dsxy = 0.0
+        periods = _length - 1
+        daY = intercept + slope * periods / 2.0
+        regVal = intercept
+
+        for j = 0 to periods
+            price = _source[j]
+            dxt = price - average
+            dyt = regVal - daY
+            dsxx += dxt * dxt
+            dsyy += dyt * dyt
+            dsxy += dxt * dyt
+            regVal += slope
+
+        pearsonR := dsxx == 0 or dsyy == 0 ? 0 : dsxy / math.sqrt(dsxx * dsyy)
+
+    [pearsonR, dir]
+
+f_color_r(_r) =>
+    na(_r) ? color.gray :
+     _r >= 0.70 ? color.lime :
+     _r >= 0.50 ? color.green :
+     _r >= 0.40 ? color.yellow :
+     _r >= 0.00 ? color.red :
+                  color.red
+
+// Mantengo tu lógica original
+f_dir_text(_d) =>
+    _d == 1 ? "Bajista" : _d == -1 ? "Alcista" : "Neutro"
+
+f_dir_color(_d) =>
+    _d == 1 ? color.red : _d == -1 ? color.lime : color.gray
+
+//--------------------------------------------------
+// MTF values
+//--------------------------------------------------
+[r1, d1] = request.security(syminfo.tickerid, tf1, f_metrics(srcInput, lengthInput))
+[r2, d2] = request.security(syminfo.tickerid, tf2, f_metrics(srcInput, lengthInput))
+[r3, d3] = request.security(syminfo.tickerid, tf3, f_metrics(srcInput, lengthInput))
+[r4, d4] = request.security(syminfo.tickerid, tf4, f_metrics(srcInput, lengthInput))
+
+// SuperTrend MTF
+[st_value, st_dir] = request.security(
+    syminfo.tickerid,
+    mtfTf,
+    ta.supertrend(factor_st, atrPeriod_st),
+    gaps = barmerge.gaps_off,
+    lookahead = barmerge.lookahead_off
+)
+
+st_market_dir =
+     close > st_value ? -1 :
+     close < st_value ?  1 :
+     0
+
+//--------------------------------------------------
+// Direccion ganadora
+//--------------------------------------------------
+alcistasCount = (d1 == -1 ? 1 : 0) + (d2 == -1 ? 1 : 0) + (d3 == -1 ? 1 : 0) + (d4 == -1 ? 1 : 0)
+bajistasCount = (d1 ==  1 ? 1 : 0) + (d2 ==  1 ? 1 : 0) + (d3 ==  1 ? 1 : 0) + (d4 ==  1 ? 1 : 0)
+
+winnerDir =
+     alcistasCount > bajistasCount ? -1 :
+     bajistasCount > alcistasCount ?  1 :
+     0
+
+float sumWinner = 0.0
+int countWinner = 0
+
+if winnerDir == -1
+    if d1 == -1
+        sumWinner += r1
+        countWinner += 1
+    if d2 == -1
+        sumWinner += r2
+        countWinner += 1
+    if d3 == -1
+        sumWinner += r3
+        countWinner += 1
+    if d4 == -1
+        sumWinner += r4
+        countWinner += 1
+
+if winnerDir == 1
+    if d1 == 1
+        sumWinner += r1
+        countWinner += 1
+    if d2 == 1
+        sumWinner += r2
+        countWinner += 1
+    if d3 == 1
+        sumWinner += r3
+        countWinner += 1
+    if d4 == 1
+        sumWinner += r4
+        countWinner += 1
+
+avgWinner = countWinner > 0 ? sumWinner / 4 : na
+
+//--------------------------------------------------
+// Supertrend para entrar
+//--------------------------------------------------
+[st_entry_value, st_entry_dir] = ta.supertrend(factor_entry, atrPeriod_entry)
+st_entry_value := barstate.isfirst ? na : st_entry_value
+
+//--------------------------------------------------
+// Validacion y filtros de entrada
+//--------------------------------------------------
+longContext  = winnerDir == -1 and avgWinner >= winnerParamScore and st_market_dir == -1
+shortContext = winnerDir ==  1 and avgWinner >= winnerParamScore and st_market_dir ==  1
+
+longFlip  = st_entry_dir[1] > 0 and st_entry_dir < 0
+shortFlip = st_entry_dir[1] < 0 and st_entry_dir > 0
+
+inSession = not na(time(timeframe.period, sessionNY))
+
+rawLongSignal  = longContext  and longFlip  and inSession
+rawShortSignal = shortContext and shortFlip and inSession
+
+//--------------------------------------------------
+// Control maximo trades por dia (solo para marcar entradas)
+//--------------------------------------------------
+newDay = dayofmonth != dayofmonth[1]
+var int tradesToday = 0
+
+if newDay
+    tradesToday := 0
+
+longEntrySignal  = rawLongSignal  and tradesToday < maxTradesPerDay
+shortEntrySignal = rawShortSignal and tradesToday < maxTradesPerDay
+
+if longEntrySignal
+    tradesToday += 1
+else if shortEntrySignal
+    tradesToday += 1
+
+//--------------------------------------------------
+// Graficar entradas
+//--------------------------------------------------
+plotshape(
+     longEntrySignal,
+     title="BUY",
+     style=shape.labelup,
+     location=location.belowbar,
+     text="BUY",
+     color=color.green,
+     textcolor=color.white,
+     size=size.small
+)
+
+plotshape(
+     shortEntrySignal,
+     title="SELL",
+     style=shape.labeldown,
+     location=location.abovebar,
+     text="SELL",
+     color=color.red,
+     textcolor=color.white,
+     size=size.small
+)
+
+// Opcional: dibujar el supertrend de entrada
+plot(st_entry_dir < 0 ? st_entry_value : na, "ST Entrada Alcista", color=color.green, style=plot.style_linebr)
+plot(st_entry_dir > 0 ? st_entry_value : na, "ST Entrada Bajista", color=color.red, style=plot.style_linebr)
+
+//--------------------------------------------------
+// Table
+//--------------------------------------------------
+var table t = table.new(position.top_right, 3, 8, border_width=1)
+
+// Header
+table.cell(t, 0, 0, "TF",        bgcolor=color.blue, text_color=color.white)
+table.cell(t, 1, 0, "Pearson R", bgcolor=color.blue, text_color=color.white)
+table.cell(t, 2, 0, "Dirección", bgcolor=color.blue, text_color=color.white)
+
+// Filas
+table.cell(t, 0, 1, tf1)
+table.cell(t, 1, 1, na(r1) ? "na" : str.tostring(r1, "#.####"), text_color=f_color_r(r1))
+table.cell(t, 2, 1, na(d1) ? "na" : f_dir_text(d1), text_color=f_dir_color(d1))
+
+table.cell(t, 0, 2, tf2)
+table.cell(t, 1, 2, na(r2) ? "na" : str.tostring(r2, "#.####"), text_color=f_color_r(r2))
+table.cell(t, 2, 2, na(d2) ? "na" : f_dir_text(d2), text_color=f_dir_color(d2))
+
+table.cell(t, 0, 3, tf3)
+table.cell(t, 1, 3, na(r3) ? "na" : str.tostring(r3, "#.####"), text_color=f_color_r(r3))
+table.cell(t, 2, 3, na(d3) ? "na" : f_dir_text(d3), text_color=f_dir_color(d3))
+
+table.cell(t, 0, 4, tf4)
+table.cell(t, 1, 4, na(r4) ? "na" : str.tostring(r4, "#.####"), text_color=f_color_r(r4))
+table.cell(t, 2, 4, na(d4) ? "na" : f_dir_text(d4), text_color=f_dir_color(d4))
+
+table.cell(t, 0, 5, "Dirección Ganadora", bgcolor=color.new(color.blue, 80), text_color=color.white)
+table.cell(t, 1, 5, "A:" + str.tostring(alcistasCount) + " / B:" + str.tostring(bajistasCount), bgcolor=color.new(color.blue, 80), text_color=color.white)
+table.cell(t, 2, 5, f_dir_text(winnerDir), bgcolor=color.new(color.blue, 80), text_color=f_dir_color(winnerDir))
+
+table.cell(t, 0, 6, "Score Ganador", bgcolor=color.new(color.blue, 80), text_color=color.white)
+table.cell(t, 1, 6, na(avgWinner) ? "-" : str.tostring(avgWinner, "#.####"), bgcolor=color.new(color.blue, 80), text_color=f_color_r(avgWinner))
+table.cell(t, 2, 6, f_dir_text(winnerDir), bgcolor=color.new(color.blue, 80), text_color=f_dir_color(winnerDir))
+
+table.cell(t, 0, 7, "SuperTrend MTF", bgcolor=color.new(color.blue, 80), text_color=color.white)
+table.cell(t, 1, 7, na(st_value) ? "-" : str.tostring(st_value, "#.##"), bgcolor=color.new(color.blue, 80), text_color=color.white)
+table.cell(t, 2, 7, f_dir_text(st_market_dir), bgcolor=color.new(color.blue, 80), text_color=f_dir_color(st_market_dir))
